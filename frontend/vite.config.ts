@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
   const backend = env.VITE_BACKEND_ORIGIN || 'http://127.0.0.1:8000'
 
   return {
+    base: './',
     plugins: [react()],
     server: {
       port: 5173,
