@@ -1,4 +1,5 @@
 import type { Run } from '../../api/types'
+import { resolveRunPresentation } from '../../api/presentation'
 
 export function IDEStatusBar({
   run,
@@ -7,9 +8,10 @@ export function IDEStatusBar({
   run?: Run
   runId: string
 }) {
-  const completedStages = run?.stages?.filter((s) => s.status === 'passed' || s.status === 'completed' || s.status === 'skipped').length || 4
-  const totalStages = 17
-  const progressPercent = Math.round((completedStages / totalStages) * 100)
+  const presentation = resolveRunPresentation(run)
+  const completedStages = presentation.passedCount
+  const totalStages = presentation.totalStages
+  const progressPercent = presentation.progressPercent
   const displayRunId = runId ? `INV-${runId.slice(0, 4).toUpperCase()}` : 'INV-1042'
 
   return (

@@ -1,5 +1,6 @@
 from app.db import models
 from app.schemas.memory import MemorySearchResponse
+from typing import List, Optional
 
 class InvestigationPromptBuilder:
     @staticmethod
@@ -9,7 +10,8 @@ class InvestigationPromptBuilder:
         trace: models.FailureTrace,
         memory_response: MemorySearchResponse,
         source_files: list[models.RepositoryFile],
-        architecture: dict | None = None
+        architecture: dict | None = None,
+        prior_failure_evidence: Optional[List[dict]] = None
     ) -> str:
         prompt = []
         
@@ -18,35 +20,57 @@ class InvestigationPromptBuilder:
         prompt.append("You are CodeGuardian's source-level investigation engine.")
         prompt.append("OBJECTIVE: Investigate the supplied failure using evidence, reconstructed failure chain, historical memory, and current source code.")
         prompt.append("CONSTRAINTS:")
-        prompt.append("- Use only supplied evidence.")
-        prompt.append("- Do not invent runtime facts.")
-        prompt.append("- Do not invent source files.")
+        prompt.append("- You are repairing the EXACT repository snapshot supplied in this request.")
+        prompt.append("- Do NOT use assumptions from documentation.")
+        prompt.append("- Do NOT invent files, classes, methods, variables, or line numbers.")
+        prompt.append("- Do NOT modify unrelated code.")
+        prompt.append("- Only modify files that are explicitly supplied as SOURCE or TEST files.")
         prompt.append("- Do not assume a historical patch applies automatically. It is merely a historical reference.")
         prompt.append("- Produce a patch candidate only when sufficient source context exists.")
-        prompt.append("- Do not claim validation.")
-        prompt.append("- Do not claim execution.")
-        prompt.append("- Do not claim deployment.")
+        prompt.append("- When handling NullPointerExceptions on an object dereference (e.g. object.method()), guard the dereference with a null check (if (object == null) { throw new IllegalArgumentException(\"...\"); }) right before the dereference.")
         
         if architecture:
             lang = (architecture.get("language") or "unknown").upper()
-            prompt.append(f"\nCRITICAL ARCHITECTURE CONSTRAINT: You are investigating a repository whose detected language is {lang}.")
-            prompt.append(f"Your patch MUST use the detected repository language ({lang}).")
-            prompt.append(f"Do not generate code in other languages (e.g. do not generate Python code for a Java repository).")
+            prompt.append(f"\nCRITICAL ARCHITECTURE CONSTRAINT: Repository language is {lang}.")
+            prompt.append(f"Your patch MUST use {lang}. Do not generate code in any other language.")
             prompt.append(f"Only modify files that exist in the supplied repository context.")
-            prompt.append(f"The patch must reference actual files from the repository.")
-            prompt.append(f"Do not invent filenames, classes, or methods.")
-            prompt.append(f"Do not change build systems.")
-            prompt.append(f"Do not change unrelated files.")
             prompt.append(f"The patch remains UNVALIDATED until CodeGuardian Replay, Build, Tests and Validation succeed.")
             
-        prompt.append("\n=== CONTEXT PRIORITY ===")
-        prompt.append("You MUST prioritize context sources in the following order:")
-        prompt.append("1. Actual repository architecture (Language, Framework)")
-        prompt.append("2. Actual failure output & stack trace")
-        prompt.append("3. Actual source code context provided")
-        prompt.append("4. GhostTrace result")
-        prompt.append("5. Historical FailureMemory")
-        prompt.append("\nWARNING: Historical FailureMemory is REFERENCE ONLY. If the historical memory references a different language (e.g. a Python file) but the repository architecture is Java, you MUST ignore the historical memory's language and write a Java patch.")
+        # Strict patch format rules
+        prompt.append("\n=== PATCH FORMAT REQUIREMENTS (MANDATORY) ===")
+        prompt.append("The patch MUST be a valid unified diff. Failure to comply will cause PATCH_APPLY_FAILED.")
+        prompt.append("REQUIRED format:")
+        prompt.append("  --- a/path/to/file.java")
+        prompt.append("  +++ b/path/to/file.java")
+        prompt.append("  @@ -START,COUNT +START,COUNT @@")
+        prompt.append("  [space]context line (unchanged)")
+        prompt.append("  -deleted line")
+        prompt.append("  +added line")
+        prompt.append("  [space]context line (unchanged)")
+        prompt.append("RULES:")
+        prompt.append("- Every hunk MUST have a header: @@ -N,N +N,N @@ (exact numbers, no placeholders)")
+        prompt.append("- Context lines MUST start with a single space character.")
+        prompt.append("- Deleted lines MUST start with - (minus, no space after).")
+        prompt.append("- Added lines MUST start with + (plus, no space after).")
+        prompt.append("- Every context line MUST be contiguous with the actual source — do NOT skip lines.")
+        prompt.append("- Do NOT write '// existing code...' or '// ... rest of method' to skip lines.")
+        prompt.append("- Do NOT use ``` fenced code blocks around the diff.")
+        prompt.append("- Do NOT include explanatory prose inside the diff.")
+        prompt.append("- Provide exactly 3 context lines above and below each change.")
+        prompt.append("- All file paths must be relative to the repository root.")
+
+        # Prior failure evidence — shown prominently if present
+        if prior_failure_evidence:
+            prompt.append("\n=== PREVIOUS REPAIR ATTEMPTS (FAILED) ===")
+            prompt.append("Your previous patch(es) failed. Do NOT generate the same patch.")
+            prompt.append("Study the EXACT failure reason and fix the specific problem:")
+            for pf in prior_failure_evidence:
+                attempt_num = pf.get("attempt", "?")
+                stage = pf.get("stage", "unknown")
+                error = pf.get("error", "")
+                prompt.append(f"\n--- Attempt {attempt_num} failed at stage: {stage} ---")
+                prompt.append(error)
+            prompt.append("\nGenerate a NEW patch that addresses the exact failure described above.")
         
         # 2. Engineering Data
         prompt.append("\n=== ENGINEERING DATA ===")
@@ -80,34 +104,53 @@ class InvestigationPromptBuilder:
             prompt.append(f"Previous Error Pattern: {best_match.memory.error_pattern}")
             prompt.append(f"Previous Root Cause: {best_match.memory.root_cause}")
             prompt.append(f"Previous Code Change: {best_match.memory.code_change}")
-            prompt.append("Instruction: Use this historical incident as a reference pattern. Determine whether it applies to the current source code and context. Do NOT blindly copy this patch.")
+            prompt.append("Instruction: Use this historical incident as a REFERENCE ONLY. Determine whether it applies to the current source code. Do NOT blindly copy this patch.")
         else:
             prompt.append("No relevant historical memory found.")
             
-        prompt.append("\n[Source Files]")
-        if not source_files:
-            prompt.append("SOURCE_CONTEXT_UNAVAILABLE")
-        else:
-            for sf in source_files:
-                prompt.append(f"\n--- File: {sf.file_path} ---")
+        # Source files — classified and ordered by authority
+        prompt.append("\n=== SOURCE FILES (AUTHORITATIVE) ===")
+        prompt.append("These are the EXACT current source files. Generate patches ONLY against these.")
+        
+        source_only = [sf for sf in source_files if (sf.file_role or "SOURCE") in ("SOURCE", "TEST")]
+        config_files = [sf for sf in source_files if (sf.file_role or "") == "CONFIGURATION"]
+        doc_files = [sf for sf in source_files if (sf.file_role or "") == "DOCUMENTATION"]
+        other_files = [sf for sf in source_files if sf not in source_only and sf not in config_files and sf not in doc_files]
+        
+        # Emit SOURCE and TEST files first (authoritative)
+        for sf in (source_only + other_files + config_files):
+            role = sf.file_role or "SOURCE"
+            prompt.append(f"\n--- [{role}] File: {sf.file_path} ---")
+            prompt.append(sf.source_snapshot or "Empty file")
+            prompt.append("-" * 50)
+        
+        # Emit DOCUMENTATION files last, with explicit non-authoritative warning
+        if doc_files:
+            prompt.append("\n=== DOCUMENTATION FILES (NON-AUTHORITATIVE — MAY BE STALE) ===")
+            prompt.append("WARNING: These files are documentation only. They may contain outdated code examples.")
+            prompt.append("NEVER generate a patch targeting code that exists only in documentation.")
+            prompt.append("If documentation contradicts SOURCE files, trust the SOURCE files.")
+            for sf in doc_files:
+                prompt.append(f"\n--- [DOCUMENTATION - NON-AUTHORITATIVE] File: {sf.file_path} ---")
                 prompt.append(sf.source_snapshot or "Empty file")
-                prompt.append("--------------------------")
+                prompt.append("-" * 50)
                 
         # 3. Task
         prompt.append("\n=== TASK ===")
-        prompt.append("1. Explain the likely root cause.")
-        prompt.append("2. Identify the affected source location.")
+        prompt.append("1. Explain the likely root cause using ONLY the supplied evidence and source files.")
+        prompt.append("2. Identify the affected source location (exact file path, class, method, line range).")
         prompt.append("3. Explain the causal relationship.")
         prompt.append("4. Compare historical fix if available. Rate applicability (HIGH, MEDIUM, LOW, or REFERENCE_ONLY).")
         prompt.append("5. Propose a repair plan with specific steps, risk assessment, and expected behavior.")
         prompt.append("6. Produce a structured patch candidate.")
-        prompt.append("   - IMPORTANT: If your fix changes the expected behavior of the system, you MUST also include a patch for the corresponding unit tests to reflect the new behavior.")
+        prompt.append("   - If your fix changes the expected behavior, also patch the corresponding test.")
+        prompt.append("   - Before generating the patch, verify: does every target symbol exist in the supplied source?")
         prompt.append("7. State assumptions.")
         prompt.append("8. State what must be verified later.")
         
         prompt.append("\n=== STRICT GUIDELINES ===")
-        prompt.append("- NO CHAIN OF THOUGHT: Do not output private reasoning, 'thinking steps', or 'let me think deeply'. Provide only concise, evidence-backed engineering conclusions.")
-        prompt.append("- EXACT SCHEMA: You must return a strict JSON object that perfectly matches the following schema:")
+        prompt.append("- NO CHAIN OF THOUGHT: Provide only concise, evidence-backed engineering conclusions.")
+        prompt.append("- EXACT SCHEMA: Return a strict JSON object matching the schema below exactly:")
         prompt.append("""
 {
   "status": "completed",

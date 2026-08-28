@@ -52,10 +52,11 @@ class InvestigationService:
                 db.add(ev)
                 db.commit()
 
-    def investigate_incident(self, incident_id: str, attempt: int = 1, architecture: dict | None = None, run_id: str | None = None, deadline: float | None = None) -> InvestigationResult:
+    def investigate_incident(self, incident_id: str, attempt: int = 1, architecture: dict | None = None, run_id: str | None = None, deadline: float | None = None, prior_failure_evidence: list | None = None) -> InvestigationResult:
         logger.info(f"Starting investigation for incident {incident_id} (Attempt {attempt})")
         
         # 1. Gather Context
+        _prior_failure_evidence = prior_failure_evidence or []
         def _get_context(db):
             incident_repo = IncidentRepository(db)
             evidence_repo = EvidenceRepository(db)
@@ -101,7 +102,8 @@ class InvestigationService:
                 trace=trace,
                 memory_response=memory_response,
                 source_files=source_files,
-                architecture=architecture
+                architecture=architecture,
+                prior_failure_evidence=_prior_failure_evidence if _prior_failure_evidence else None
             )
             return prompt, trace_id, allowed_paths_precomputed
 
@@ -137,8 +139,11 @@ class InvestigationService:
             if time.monotonic() >= deadline:
                 return InvestigationResult(incident_id=incident_id, status="timeout")
             
+        def _milestone_callback(event_type: str, title: str, description: str):
+            self._emit_event(run_id, 304, event_type, title, description)
+
         try:
-            result = engine.investigate(prompt, deadline=deadline)
+            result = engine.investigate(prompt, deadline=deadline, on_milestone=_milestone_callback)
             if not result:
                 return InvestigationResult(incident_id=incident_id, status="error_llm_failed")
         except RuntimeError as e:
@@ -164,14 +169,22 @@ class InvestigationService:
             self._emit_event(run_id, 307, "analysis", "Repair strategy generated", result.repair_plan.expected_behavior)
         if result.patch_candidate:
             allowed_paths = allowed_paths_precomputed
+            normalized_files = []
             for file in result.patch_candidate.files_changed:
                 if ".." in file or file.startswith("/") or file.startswith("\\"):
                     logger.error(f"PATCH_PATH_UNSAFE: absolute or traversal paths not allowed: {file}")
                     return InvestigationResult(incident_id=incident_id, status="PATCH_PATH_UNSAFE")
-                if file not in allowed_paths:
-                    logger.error(f"PATCH_CONTEXT_INVALID: file not in repository: {file}")
-                    return InvestigationResult(incident_id=incident_id, status="PATCH_CONTEXT_INVALID")
-                    
+                if file in allowed_paths:
+                    normalized_files.append(file)
+                else:
+                    # Match suffix / basename if relative directory prefix was omitted by the model
+                    matched = [p for p in allowed_paths if p.endswith("/" + file) or p.endswith("\\" + file) or p == file or p.endswith(file)]
+                    if matched:
+                        normalized_files.append(matched[0])
+                    else:
+                        logger.error(f"PATCH_CONTEXT_INVALID: file not in repository: {file}")
+                        return InvestigationResult(incident_id=incident_id, status="PATCH_CONTEXT_INVALID")
+            result.patch_candidate.files_changed = normalized_files
             self._emit_event(run_id, 308, "system", "Patch candidate generated", f"Modified {len(result.patch_candidate.files_changed)} files.")
         
         # 5. Persist

@@ -10,7 +10,7 @@ from app.db.models import (
     Run, Incident, Repository, Application, RepositoryFile, 
     EvidenceEvent, FailureTrace, FailureTraceNode, FailureTraceEdge, 
     Investigation, Patch, ReplayRun, ValidationRun, FailureMemory, 
-    MemoryMatch, RunEvent, RunAction
+    MemoryMatch, RunEvent, RunAction, PullRequest
 )
 from app.engine.run_state_machine import RunState
 
@@ -27,11 +27,11 @@ STAGES_CONFIG = [
     ("investigation", 1.8),
     ("patch", 1.2),
     ("compatibility", 0.8),
-    ("approval", 0.0),
     ("replay", 1.5),
     ("build", 1.0),
     ("tests", 1.0),
     ("validation", 1.2),
+    ("approval", 0.0),
     ("delivery", 1.2),
     ("memory_update", 0.8)
 ]
@@ -421,14 +421,20 @@ class WorkspaceService:
                     }
 
                 if patch:
+                    pr_record = self.db.query(PullRequest).filter(PullRequest.incident_id == inc_uuid).order_by(PullRequest.created_at.desc()).first()
+                    pr_ref = f"#{pr_record.external_pr_number}" if (pr_record and pr_record.external_pr_number) else "PENDING"
+                    pr_url = pr_record.external_pr_url if pr_record else None
+                    branch_name = pr_record.branch_name if pr_record else (patch.branch_name or f"codeguardian/fix/{str(inc_uuid)[:8]}")
+                    commit_msg = patch.commit_message or f"fix: resolve issue {str(inc_uuid)[:8]}"
+                    
                     results["delivery"] = {
                         "mode": "real",
-                        "branch": patch.branch_name,
-                        "base": "main",
-                        "commit": patch.commit_message,
+                        "branch": branch_name,
+                        "base": pr_record.base_branch if pr_record else "main",
+                        "commit": commit_msg,
                         "files": patch.affected_files or [],
-                        "pull_request": "PR-001",
-                        "pull_request_url": None,
+                        "pull_request": pr_ref,
+                        "pull_request_url": pr_url,
                         "note": "Delivered successfully" if run.state in ["DELIVERED", "COMPLETED", "MEMORY_UPDATED"] else "Pending"
                     }
                 
@@ -438,7 +444,7 @@ class WorkspaceService:
                     "affected_file": (patch.affected_files or [None])[0] if patch else None,
                     "code_change": patch.generation_reason if patch else None,
                     "validation_result": "PASS",
-                    "delivery_result": "PR-001",
+                    "delivery_result": pr_ref if patch else "PENDING",
                     "status": "verified" if run.state == "COMPLETED" else "pending"
                 }
 
@@ -489,10 +495,59 @@ class WorkspaceService:
             "validation": results.get("validation", {}),
             "delivery": results.get("delivery", {}),
             "memory_update": results.get("memory_update", {}),
+            "failure_dna": self._get_failure_dna(run),
+            "repair_candidates": self._get_repair_candidates(run),
+            "impact_analysis": self._get_impact_analysis(run),
+            "immunization": self._get_immunization(run),
+            "capsule": {"available": True, "version": "1.0.0"},
             "agent_events": self.get_events(run_id),
             "command_log": self.get_commands(run_id)
         }
         return workspace
+
+    def _get_failure_dna(self, run) -> Dict[str, Any]:
+        if not run.incident_id:
+            return {}
+        from app.services.failure_dna_service import FailureDNAService
+        svc = FailureDNAService(self.db)
+        dna = svc.extract_or_create_dna(
+            incident_id=run.incident_id,
+            run_id=str(run.id),
+        )
+        return svc.to_dict(dna)
+
+    def _get_repair_candidates(self, run) -> List[Dict[str, Any]]:
+        from app.services.repair_lab_service import RepairLabService
+        svc = RepairLabService(self.db)
+        candidates = svc.get_candidates_for_run(str(run.id))
+        if not candidates and run.incident_id:
+            candidates = svc.generate_counterfactual_candidates(
+                incident_id=run.incident_id,
+                run_id=str(run.id),
+            )
+        return candidates
+
+    def _get_impact_analysis(self, run) -> Dict[str, Any]:
+        if not run.incident_id:
+            return {}
+        from app.services.impact_service import ImpactService
+        svc = ImpactService(self.db)
+        impact = svc.analyze_blast_radius(
+            incident_id=run.incident_id,
+            run_id=str(run.id),
+        )
+        return svc.to_dict(impact)
+
+    def _get_immunization(self, run) -> Dict[str, Any]:
+        from app.services.immunization_service import ImmunizationService
+        svc = ImmunizationService(self.db)
+        if run.incident_id:
+            svc.synthesize_regression_guard(
+                incident_id=run.incident_id,
+                repository_id=run.repository_id,
+                fingerprint="NULL_OBJECT_ACCESS",
+            )
+        return svc.get_immunization_status("NULL_OBJECT_ACCESS")
 
     def get_events(self, run_id: str):
         events = self.db.query(RunEvent).filter(RunEvent.run_id == run_id).order_by(RunEvent.sequence).all()

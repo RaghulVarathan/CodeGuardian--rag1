@@ -4,7 +4,8 @@ import logging
 
 from app.core.config import settings
 from app.core.logging import setup_logging
-from app.api.routes import health, incidents, orchestration, runs, system
+from app.api.routes import health, incidents, orchestration, runs, system, failure_lab, capsules
+from app.db.database import engine, Base
 
 # Configure logging
 setup_logging()
@@ -15,6 +16,8 @@ from contextlib import asynccontextmanager
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info(f"Starting {settings.app_name} in {settings.app_env} mode")
+    # Automatically ensure any new schema tables are created in the database
+    Base.metadata.create_all(bind=engine)
     yield
 
 app = FastAPI(
@@ -39,4 +42,7 @@ app.include_router(system.router, tags=["System"])
 app.include_router(incidents.router, prefix="/api/incidents", tags=["Incidents"])
 app.include_router(runs.router, prefix="/api/runs", tags=["Runs"])
 app.include_router(orchestration.router, prefix="/api/orchestration", tags=["Orchestration"])
+app.include_router(failure_lab.router, prefix="/api/failure-lab", tags=["FailureLab"])
+app.include_router(capsules.router, prefix="/api", tags=["Capsules"])
+
 

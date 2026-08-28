@@ -8,7 +8,12 @@ const MAX_POLLS = 600
 
 function isTerminal(run: Run | undefined): boolean {
   if (!run) return false
-  return run.status === 'completed' || run.status === 'failed' || run.status === 'rejected'
+  return (
+    run.status === 'completed' ||
+    run.status === 'failed' ||
+    run.status === 'rejected' ||
+    run.status === 'baseline_failure_not_reproduced'
+  )
 }
 
 function isPaused(run: Run | undefined): boolean {
@@ -51,7 +56,16 @@ export function useRun(runId: string | undefined): UseRunResult {
   // Polling stops as soon as the run reaches a terminal state or the approval
   // gate, so an idle workspace never keeps hitting the backend.
   useEffect(() => {
-    if (!runId) return
+    if (!runId) {
+      setRun(undefined)
+      setLoading(false)
+      return
+    }
+    
+    // Clear stale run state when switching IDs
+    setRun(undefined)
+    setLoading(true)
+    
     let cancelled = false
     let timer: number | undefined
     pollCount.current = 0

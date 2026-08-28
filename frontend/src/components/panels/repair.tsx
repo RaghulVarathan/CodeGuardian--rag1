@@ -210,7 +210,13 @@ function ReplayCard({ side, tone }: { side?: ReplaySide; tone: 'fail' | 'pass' }
   )
 }
 
-export function ReplayPanel({ replay }: { replay?: Replay }) {
+export function ReplayPanel({ replay, runStatus }: { replay?: Replay; runStatus?: string }) {
+  const isBaselineNotReproduced =
+    runStatus === 'baseline_failure_not_reproduced' ||
+    replay?.summary?.toLowerCase().includes('not reproduced') ||
+    replay?.original?.outcome?.toLowerCase().includes('not reproduced') ||
+    replay?.original?.detail?.toLowerCase().includes('not reproduced')
+
   return (
     <Card>
       <PanelHeading
@@ -220,6 +226,45 @@ export function ReplayPanel({ replay }: { replay?: Replay }) {
       />
       {!replay ? (
         <EmptyState message="No replay reported yet" />
+      ) : isBaselineNotReproduced ? (
+        <div className="px-7 py-7 space-y-6">
+          <div className="rounded-xl border border-amber-500/40 bg-amber-950/20 p-5 space-y-2 font-mono">
+            <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
+              <span>⚠ BASELINE DEFECT NOT REPRODUCED</span>
+            </div>
+            <p className="text-xs text-zinc-300 font-sans leading-relaxed">
+              Baseline failure could not be reproduced against the repository snapshot. Replay validation cannot proceed because the baseline failure was not reproduced.
+            </p>
+          </div>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <div className="rounded-card border-2 border-red-500/40 bg-[#0F1518] p-8">
+              <p className="eyebrow !text-red-400">Original Baseline</p>
+              <p className="display-md mt-4 text-zinc-300">
+                {replay.original?.httpStatus !== undefined ? `HTTP ${replay.original.httpStatus}` : 'NOT REPRODUCED'}
+              </p>
+              <p className="mt-4 font-mono text-sm text-red-400 font-semibold">
+                {replay.original?.outcome ?? 'NOT REPRODUCED'}
+              </p>
+              <p className="mt-3 text-sm text-zinc-400">
+                {replay.original?.detail || 'Baseline defect could not be reproduced against the repository snapshot.'}
+              </p>
+            </div>
+            <div className="rounded-card border-2 border-zinc-700 bg-[#0F1518] p-8">
+              <p className="eyebrow !text-zinc-500">Patched Workspace</p>
+              <p className="display-md mt-4 text-zinc-500">—</p>
+              <p className="mt-4 font-mono text-sm text-zinc-500 font-semibold">
+                NOT RUN
+              </p>
+              <p className="mt-3 text-sm text-zinc-500">
+                Patched execution skipped because baseline defect failed to reproduce.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-t-2 border-ink-700 pt-6">
+            <p className="eyebrow">Replay Status</p>
+            <span className="pill border-red-500/60 text-red-400">FAILED</span>
+          </div>
+        </div>
       ) : (
         <div className="px-7 py-7">
           <div className="grid gap-6 lg:grid-cols-2">

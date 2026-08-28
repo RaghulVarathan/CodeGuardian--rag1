@@ -69,18 +69,43 @@ const STAGE_STATUS: Record<string, StageStatus> = {
 const RUN_STATUS: Record<string, RunStatus> = {
   queued: 'queued',
   pending: 'queued',
+  created: 'queued',
   running: 'running',
   in_progress: 'running',
   waiting_for_approval: 'waiting_for_approval',
   awaiting_approval: 'waiting_for_approval',
   approval: 'waiting_for_approval',
+  patch_approved: 'delivery_running',
+  delivery_running: 'delivery_running',
+  delivery_preparing: 'delivery_running',
+  branch_created: 'delivery_running',
+  commit_created: 'delivery_running',
+  pushed: 'delivery_running',
+  pull_request_created: 'delivery_running',
+  delivered: 'delivered',
+  delivery_failed: 'delivery_failed',
   completed: 'completed',
   complete: 'completed',
   success: 'completed',
-  delivered: 'completed',
+  baseline_failure_not_reproduced: 'baseline_failure_not_reproduced',
   failed: 'failed',
   error: 'failed',
   rejected: 'rejected',
+  repository_not_found: 'failed',
+  no_failure_evidence: 'failed',
+  investigation_failed: 'failed',
+  investigation_timeout: 'failed',
+  investigation_schema_error: 'failed',
+  patch_generation_failed: 'failed',
+  patch_context_invalid: 'failed',
+  patch_path_unsafe: 'failed',
+  patch_language_mismatch: 'failed',
+  patch_apply_failed: 'failed',
+  repair_exhausted: 'failed',
+  build_failed: 'failed',
+  tests_failed: 'failed',
+  replay_failed: 'failed',
+  validation_failed: 'failed',
 }
 
 function humanize(value: string): string {
@@ -255,11 +280,14 @@ function normalizeReplaySide(record: JsonRecord | undefined, label: string): Rep
 
 function normalizeReplay(record: JsonRecord | undefined): Replay | undefined {
   if (!record) return undefined
+  const original = normalizeReplaySide(readRecord(record, 'original', 'before', 'baseline'), 'Original')
+  const patched = normalizeReplaySide(readRecord(record, 'patched', 'after', 'repaired'), 'Patched')
+  const rawSummary = readString(record, 'summary', 'description', 'conclusion')
   return {
-    original: normalizeReplaySide(readRecord(record, 'original', 'before', 'baseline'), 'Original'),
-    patched: normalizeReplaySide(readRecord(record, 'patched', 'after', 'repaired'), 'Patched'),
+    original,
+    patched,
     behaviorChanged: readBoolean(record, 'behavior_changed', 'behaviorChanged', 'changed'),
-    summary: readString(record, 'summary', 'description', 'conclusion'),
+    summary: rawSummary,
   }
 }
 
@@ -542,5 +570,11 @@ export function normalizeWorkspace(payload: unknown): Run | undefined {
         return record && Object.keys(record).length > 0 ? record : undefined
       })(),
     ),
+    failureDna: (workspace.failure_dna as any) ?? undefined,
+    repairCandidates: (workspace.repair_candidates as any) ?? [],
+    impactAnalysis: (workspace.impact_analysis as any) ?? undefined,
+    immunization: (workspace.immunization as any) ?? undefined,
+    capsule: (workspace.capsule as any) ?? undefined,
   }
 }
+

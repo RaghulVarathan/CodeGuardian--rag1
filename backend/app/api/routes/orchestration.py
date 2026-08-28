@@ -15,6 +15,7 @@ router = APIRouter()
 class OrchestrationRequest(BaseModel):
     repository_url: str
     supplied_incident_id: Optional[str] = None
+    failure_input: Optional[dict] = None
 
 class OrchestrationResponse(BaseModel):
     run_id: str
@@ -29,7 +30,8 @@ def start_orchestration(req: OrchestrationRequest, background_tasks: BackgroundT
         orchestrator.execute_pipeline, 
         run_id, 
         req.repository_url, 
-        req.supplied_incident_id
+        req.supplied_incident_id,
+        req.failure_input
     )
     
     return OrchestrationResponse(run_id=run_id, status="started")
